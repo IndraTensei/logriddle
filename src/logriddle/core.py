@@ -2,11 +2,12 @@
 Core parsing and analysis engine for Logriddle.
 
 Handles timestamp extraction, log level detection, pattern grokking,
-and aggregates statistics across log entries.
+health scoring, spike detection, and aggregates statistics across log entries.
 """
 
 import re
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
@@ -106,7 +107,7 @@ _GROKKING_REPLACEMENTS = [
     (re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+"), "<EMAIL>"),
     (re.compile(r"'[^']*'"), "'<S>'"),
     (re.compile(r'"[^"]*"'), '"<S>"'),
-    (re.compile(r"/(?:[^\s,;:\"'<>|*?\\]+/)*[^\s,;:\"'<>|*?\\]+"), "<PATH>"),
+    (re.compile(r"/(?:[^\s,:;\"'<>|*?\\\\]+/)*[^\s,:;\"'<>|*?\\\\]+"), "<PATH>"),
     (re.compile(r"\b\d+\b"), "<N>"),
 ]
 
@@ -124,7 +125,8 @@ def grok(line: str) -> str:
 class LogAnalysis:
     """Aggregates statistics over parsed log entries."""
 
-    def __init__(self):
+    def __init__(self, filepath: str = ""):
+        self._filepath: str = filepath
         self.entries: list[LogEntry] = []
         self.level_counts: Counter = Counter()
         self.pattern_counts: Counter = Counter()
@@ -182,6 +184,175 @@ class LogAnalysis:
     def error_lines(self) -> list[tuple[int, str]]:
         return [(e.line_no, e.raw) for e in self.entries if e.is_error]
 
+    # ── Health Score ──────────────────────────────────────────────────────────
+
+    @property
+    def health_score(self) -> int:
+        """
+        Compute a 0–100 health score for the log file.
+
+        Scoring:
+          - Start at 100
+          - Deduct for error rate (up to -40)
+          - Deduct for anomaly density (up to -30)
+          - Deduct for high duplication (up to -15)
+          - Deduct for low timestamp parse rate (up to -15)
+        """
+        if self.total_lines == 0:
+            return 100
+
+        score = 100
+
+        # Error rate penalty (max -40)
+        error_rate = self.error_count / self.total_lines
+        score -= min(40, int(error_rate * 200))
+
+        # Anomaly density penalty (max -30)
+        anomaly_rate = self.anomaly_count / self.total_lines
+        score -= min(30, int(anomaly_rate * 300))
+
+        # Duplication penalty (max -15)
+        dup_rate = (self.total_lines - self.unique_patterns) / self.total_lines
+        if dup_rate > 0.5:
+            score -= min(15, int((dup_rate - 0.5) * 30))
+
+        # Timestamp parse rate penalty (max -15)
+        if self.total_lines > 0:
+            ts_rate = self.parsed_with_ts / self.total_lines
+            if ts_rate < 0.5:
+                score -= min(15, int((0.5 - ts_rate) * 30))
+
+        return max(0, score)
+
+    @property
+    def health_label(self) -> str:
+        """Return a human-readable health label."""
+        s = self.health_score
+        if s >= 80:
+            return "HEALTHY"
+        elif s >= 60:
+            return "FAIR"
+        elif s >= 40:
+            return "DEGRADED"
+        elif s >= 20:
+            return "POOR"
+        return "CRITICAL"
+
+    # ── Spike Detection ───────────────────────────────────────────────────────
+
+    @property
+    def spikes(self) -> list[dict]:
+        """
+        Detect volume spikes and error surges in the hourly timeline.
+
+        A spike is any hour where the volume exceeds mean + 1.5 * stddev.
+        An error surge is any hour where error count exceeds mean + 2 * stddev.
+
+        Returns a list of dicts with keys: hour, count, mean, type, ratio.
+        """
+        if len(self.hourly_counts) < 3:
+            return []
+
+        hours = sorted(self.hourly_counts.keys())
+        counts = [self.hourly_counts[h] for h in hours]
+        mean_count = sum(counts) / len(counts)
+
+        # Standard deviation
+        variance = sum((c - mean_count) ** 2 for c in counts) / len(counts)
+        stddev = variance ** 0.5
+
+        threshold = mean_count + 1.5 * stddev
+
+        result = []
+        for hour, count in zip(hours, counts):
+            if count > threshold:
+                result.append({
+                    "hour": hour,
+                    "count": count,
+                    "mean": mean_count,
+                    "type": "volume_spike",
+                    "ratio": count / mean_count if mean_count > 0 else 0,
+                })
+
+        # Error surge detection
+        error_hours = sorted(self.hourly_levels.get("ERROR", {}).keys())
+        if len(error_hours) >= 3:
+            error_counts = [self.hourly_levels["ERROR"].get(h, 0) for h in hours]
+            mean_err = sum(error_counts) / len(error_counts)
+            var_err = sum((c - mean_err) ** 2 for c in error_counts) / len(error_counts)
+            stddev_err = var_err ** 0.5
+            err_threshold = mean_err + 2 * stddev_err
+
+            for hour, ecount in zip(hours, error_counts):
+                if ecount > err_threshold:
+                    # Don't duplicate if already flagged as volume spike
+                    if not any(s["hour"] == hour for s in result):
+                        result.append({
+                            "hour": hour,
+                            "count": ecount,
+                            "mean": mean_err,
+                            "type": "error_surge",
+                            "ratio": ecount / mean_err if mean_err > 0 else 0,
+                        })
+
+        result.sort(key=lambda s: s["hour"])
+        return result
+
+
+# ── Compare Result ────────────────────────────────────────────────────────────
+
+@dataclass
+class CompareResult:
+    """Holds the result of comparing two log analyses."""
+    before: LogAnalysis
+    after: LogAnalysis
+
+    @property
+    def new_patterns(self) -> list[str]:
+        """Patterns present in 'after' but not in 'before'."""
+        return [p for p in self.after.pattern_counts if p not in self.before.pattern_counts]
+
+    @property
+    def resolved_patterns(self) -> list[str]:
+        """Patterns present in 'before' but not in 'after'."""
+        return [p for p in self.before.pattern_counts if p not in self.after.pattern_counts]
+
+    @property
+    def error_delta(self) -> int:
+        return self.after.error_count - self.before.error_count
+
+    @property
+    def anomaly_delta(self) -> int:
+        return self.after.anomaly_count - self.before.anomaly_count
+
+    @property
+    def volume_delta(self) -> int:
+        return self.after.total_lines - self.before.total_lines
+
+    @property
+    def health_delta(self) -> int:
+        return self.after.health_score - self.before.health_score
+
+    @property
+    def pattern_changes(self) -> list[dict]:
+        """Patterns that changed in frequency, sorted by absolute delta."""
+        changes = []
+        all_patterns = set(self.before.pattern_counts) | set(self.after.pattern_counts)
+        for p in all_patterns:
+            before_c = self.before.pattern_counts.get(p, 0)
+            after_c = self.after.pattern_counts.get(p, 0)
+            if before_c != after_c:
+                changes.append({
+                    "pattern": p,
+                    "before": before_c,
+                    "after": after_c,
+                    "delta": after_c - before_c,
+                })
+        changes.sort(key=lambda c: abs(c["delta"]), reverse=True)
+        return changes
+
+
+# ── File analysis ─────────────────────────────────────────────────────────────
 
 def analyze_file(filepath: str, tail: Optional[int] = None, level_filter: Optional[str] = None) -> LogAnalysis:
     """Read a log file and return a LogAnalysis object."""
@@ -194,7 +365,7 @@ def analyze_file(filepath: str, tail: Optional[int] = None, level_filter: Option
     if tail and tail > 0:
         lines = lines[-tail:]
 
-    analysis = LogAnalysis()
+    analysis = LogAnalysis(filepath=str(p))
     for i, line in enumerate(lines, 1):
         entry = LogEntry(line, i)
         if level_filter and entry.level and entry.level != level_filter.upper():
@@ -202,3 +373,10 @@ def analyze_file(filepath: str, tail: Optional[int] = None, level_filter: Option
         analysis.add_entry(entry)
 
     return analysis
+
+
+def compare_files(before_path: str, after_path: str, tail: Optional[int] = None) -> CompareResult:
+    """Analyze two log files and return a comparison."""
+    before = analyze_file(before_path, tail=tail)
+    after = analyze_file(after_path, tail=tail)
+    return CompareResult(before=before, after=after)

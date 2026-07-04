@@ -1,4 +1,4 @@
-# 🔍 Logriddle
+#  Logriddle
 
 **Terminal log analyzer with pattern detection & anomaly insights.**
 
@@ -8,7 +8,7 @@ Zero external dependencies. Python 3.8+.
 
 ---
 
-## ✨ Features
+##  Features
 
 - **Pattern Detection** — Normalizes dynamic parts (UUIDs, IPs, numbers, paths) to reveal the true shape of your log messages and find duplicates
 - **Anomaly Highlighting** — Automatically flags lines containing crash indicators, stack traces, timeouts, and other red flags
@@ -20,7 +20,7 @@ Zero external dependencies. Python 3.8+.
 
 ---
 
-## 🚀 Quick Start
+##  Quick Start
 
 ### Installation
 
@@ -60,7 +60,7 @@ logriddle --top 20 app.log
 
 ---
 
-## 📖 Command Reference
+##  Command Reference
 
 ```
 logriddle [OPTIONS] FILE
@@ -85,7 +85,7 @@ Options:
 
 ---
 
-## 🧠 How Pattern Detection Works
+##  How Pattern Detection Works
 
 Logriddle uses a technique called **log grokking** — it replaces dynamic parts
 in each log line with placeholders:
@@ -98,7 +98,7 @@ see which log messages dominate your output and which are one-off events.
 
 ---
 
-## 🐍 Python API
+##  Python API
 
 ```python
 from logriddle import analyze_file
@@ -119,7 +119,7 @@ for pattern, count in analysis.pattern_counts.most_common(5):
 
 ---
 
-## 📋 Supported Log Formats
+##  Supported Log Formats
 
 Logriddle auto-detects timestamps in these formats:
 
@@ -132,7 +132,7 @@ Log levels recognized: `DEBUG`, `INFO`, `NOTICE`, `WARNING`/`WARN`, `ERROR`/`ERR
 
 ---
 
-## 🤝 Contributing
+##  Contributing
 
 Contributions are welcome! Here's how:
 
@@ -145,10 +145,10 @@ Contributions are welcome! Here's how:
 
 ---
 
-## 📄 License
+##  License
 
 This project is licensed under the [MIT License](LICENSE).
 
 ---
 
-Made with ☕ by [IndraTensei](https://github.com/IndraTensei)
+Made with love by [IndraTensei](https://github.com/IndraTensei)

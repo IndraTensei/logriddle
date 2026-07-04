@@ -2,14 +2,15 @@
 Terminal rendering for Logriddle analysis output.
 
 Produces colorful, structured reports with ASCII bar charts,
-timelines, and highlighted anomalies.
+timelines, highlighted anomalies, health scores, spike detection,
+and log file comparisons.
 """
 
 import re as _re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .core import LogAnalysis
+    from .core import LogAnalysis, CompareResult
 
 # ── ANSI color codes ─────────────────────────────────────────────────────────
 
@@ -24,6 +25,8 @@ MAGENTA = "\033[95m"
 CYAN = "\033[96m"
 WHITE = "\033[97m"
 BG_RED = "\033[41m"
+BG_GREEN = "\033[42m"
+BG_YELLOW = "\033[43m"
 
 _ANOMALY_RE = _re.compile(
     r"\b(exception|crash|timeout|refused|unreachable|panic|fatal|abort|"
@@ -55,7 +58,7 @@ def make_bar(value: int, max_val: int, width: int = 20) -> str:
         return c(" " * width, DIM)
     ratio = value / max_val
     filled = int(ratio * width)
-    bar = "█" * filled + "░" * (width - filled)
+    bar = "\u2588" * filled + "\u2591" * (width - filled)
     if ratio > 0.75:
         return c(bar, RED)
     elif ratio > 0.4:
@@ -71,13 +74,13 @@ SECTION = 68
 def render_summary(a: "LogAnalysis"):
     """Print the summary section."""
     print()
-    line = "─" * SECTION
-    title = "LOGRIDDLE — Log Analysis Report"
-    print(c(f"┌{line}┐", CYAN))
+    line = "\u2500" * SECTION
+    title = "LOGRIDDLE \u2014 Log Analysis Report"
+    print(c(f"\u250c{line}\u2510", CYAN))
     pad_left = (SECTION - len(title)) // 2
     pad_right = SECTION - pad_left - len(title)
-    print(c("│", CYAN) + " " * pad_left + c(title, BOLD + WHITE) + " " * pad_right + c("│", CYAN))
-    print(c(f"└{line}┘", CYAN))
+    print(c("\u2502", CYAN) + " " * pad_left + c(title, BOLD + WHITE) + " " * pad_right + c("\u2502", CYAN))
+    print(c(f"\u2514{line}\u2518", CYAN))
     print()
 
     err_color = RED if a.error_count > 0 else GREEN
@@ -88,7 +91,7 @@ def render_summary(a: "LogAnalysis"):
     _kv("Total lines", f"{a.total_lines:,}", err_color)
     _kv("Timestamps parsed", f"{a.parsed_with_ts:,} / {a.total_lines:,}", BLUE)
     if a._time_min and a._time_max:
-        _kv("Time range", f"{a._time_min}  →  {a._time_max}", CYAN)
+        _kv("Time range", f"{a._time_min}  \u2192  {a._time_max}", CYAN)
     _kv("Errors found", str(a.error_count), RED if a.error_count > 0 else GREEN)
     _kv("Anomalies found", str(a.anomaly_count), RED if a.anomaly_count > 0 else GREEN)
     _kv("Unique patterns", f"{a.unique_patterns:,}", MAGENTA)
@@ -123,11 +126,14 @@ def render_level_breakdown(a: "LogAnalysis"):
 def render_patterns(a: "LogAnalysis", top_n: int = 10):
     """Print top recurring log patterns."""
     _subheader(f"Top {top_n} Patterns")
+    if not a.pattern_counts:
+        print(f"    {c('(no patterns detected)', DIM)}")
+        return
     max_count = max(a.pattern_counts.values()) if a.pattern_counts else 0
     for pattern, count in a.pattern_counts.most_common(top_n):
         bar = make_bar(count, max_count)
         pct = count / a.total_lines * 100
-        display = pattern[:60] + "…" if len(pattern) > 60 else pattern
+        display = pattern[:60] + "\u2026" if len(pattern) > 60 else pattern
         count_label = f"{count:>6,}"
         print(f"    {bar}  {c(count_label, WHITE)}  ({pct:4.1f}%)  {c(display, DIM)}")
 
@@ -157,7 +163,7 @@ def render_timeline(a: "LogAnalysis"):
             counts = a.hourly_levels[level]
             total = sum(counts.values())
             total_str = f"{total:,}"
-            print(f"    {c(level.rjust(10), CYAN)}  ▸ {c(total_str, WHITE)} occurrences")
+            print(f"    {c(level.rjust(10), CYAN)}  \u25b8 {c(total_str, WHITE)} occurrences")
 
 
 def render_anomalies(a: "LogAnalysis", limit: int = 15):
@@ -188,16 +194,211 @@ def render_errors(a: "LogAnalysis", limit: int = 10):
     _subheader(f"Error Entries (showing first {min(limit, len(errors))})")
     for line_no, text in errors[:limit]:
         highlighted = _LEVEL_RE.sub(lambda m: c(m.group(0), RED + BOLD), text)
-        print(f"    {c('✖', RED)} L{line_no}: {highlighted[:120]}")
+        cross = "\u2716"
+        print(f"    {c(cross, RED)} L{line_no}: {highlighted[:120]}")
+
+
+# ── Health Score ──────────────────────────────────────────────────────────────
+
+def render_health_score(a: "LogAnalysis", brief: bool = False):
+    """Print the log health score with visual gauge."""
+    if not brief:
+        _subheader("Log Health Score")
+    else:
+        print()
+
+    score = a.health_score
+    label = a.health_label
+
+    # Build a visual gauge: 20 chars, filled █, empty ░
+    gauge_width = 20
+    filled = int((score / 100) * gauge_width)
+    gauge = "\u2588" * filled + "\u2591" * (gauge_width - filled)
+
+    if score >= 80:
+        gauge_color = GREEN
+        label_color = GREEN + BOLD
+    elif score >= 60:
+        gauge_color = YELLOW
+        label_color = YELLOW
+    elif score >= 40:
+        gauge_color = MAGENTA
+        label_color = MAGENTA + BOLD
+    else:
+        gauge_color = RED
+        label_color = RED + BOLD
+
+    score_str = f"{score}/100"
+    indent = "    "
+    if brief:
+        indent = "  "
+    print(f"{indent}{c(gauge, gauge_color)}  {c(score_str, BOLD + WHITE)}  {c(f'[{label}]', label_color)}")
+
+
+# ── Spike Detection ───────────────────────────────────────────────────────────
+
+def render_spikes(a: "LogAnalysis", brief: bool = False):
+    """Print detected volume spikes and error surges."""
+    spikes = a.spikes
+    if not spikes:
+        if brief:
+            # In brief mode, only print if there are spikes
+            return
+        _subheader("Spike Detection")
+        print(f"    {c('(no significant spikes or surges detected)', DIM)}")
+        return
+
+    if not brief:
+        _subheader(f"Spike Detection ({len(spikes)} detected)")
+    else:
+        print()
+
+    for s in spikes:
+        hour_str = s["hour"].strftime("%m-%d %H:%M") if hasattr(s["hour"], "strftime") else str(s["hour"])
+        ratio_str = f"{s['ratio']:.1f}\u00d7"
+
+        if s["type"] == "volume_spike":
+            icon = "\u26a1"
+            type_color = YELLOW + BOLD
+        else:
+            icon = "\ud83d\udd25"
+            type_color = RED + BOLD
+
+        indent = "    " if not brief else "  "
+        spike_type = s["type"].replace("_", " ").title()
+        print(f'{indent}{c(icon, type_color)} {c(hour_str, CYAN)}  '
+              f'{c(str(s["count"]), WHITE)} lines  '
+              f'{c(f"({ratio_str} above mean)", DIM)}  '
+              f'{c(f"[{spike_type}]", type_color)}')
+
+    if brief:
+        print()
+
+
+# ── Compare Report ───────────────────────────────────────────────────────────
+
+def render_compare_report(cmp: "CompareResult"):
+    """Print a side-by-side comparison of two log analyses."""
+    line = "\u2500" * SECTION
+    title = "LOGRIDDLE \u2014 File Comparison"
+    print(c(f"\u250c{line}\u2510", CYAN))
+    pad_left = (SECTION - len(title)) // 2
+    pad_right = SECTION - pad_left - len(title)
+    print(c("\u2502", CYAN) + " " * pad_left + c(title, BOLD + WHITE) + " " * pad_right + c("\u2502", CYAN))
+    print(c(f"\u2514{line}\u2518", CYAN))
+    print()
+
+    # Overview
+    before_path = cmp.before._filepath if hasattr(cmp.before, '_filepath') else 'File A'
+    after_path = cmp.after._filepath if hasattr(cmp.after, '_filepath') else 'File B'
+    print(f"  {c('Before:', DIM)} {c(before_path, BOLD)}"
+          f"  {c(BOLD + '\u2192', WHITE)}  "
+          f"{c('After:', DIM)} {c(after_path, BOLD)}")
+    print()
+
+    # Key metrics side-by-side
+    _subheader("Metrics Comparison")
+    _compare_kv("Lines", f"{cmp.before.total_lines:,}", f"{cmp.after.total_lines:,}",
+                cmp.volume_delta, fmt="{:+,}")
+    _compare_kv("Errors", str(cmp.before.error_count), str(cmp.after.error_count),
+                cmp.error_delta, fmt="{:+,}")
+    _compare_kv("Anomalies", str(cmp.before.anomaly_count), str(cmp.after.anomaly_count),
+                cmp.anomaly_delta, fmt="{:+,}")
+
+    # Health score comparison
+    b_color = GREEN if cmp.before.health_score >= 80 else YELLOW if cmp.before.health_score >= 60 else RED
+    a_color = GREEN if cmp.after.health_score >= 80 else YELLOW if cmp.after.health_score >= 60 else RED
+    delta_str = f"{cmp.health_delta:+d}"
+    delta_color = GREEN if cmp.health_delta > 0 else RED if cmp.health_delta < 0 else DIM
+    _kv("Health score (before)", str(cmp.before.health_score), b_color)
+    _kv("Health score (after)", str(cmp.after.health_score), a_color)
+    _kv("Health delta", delta_str, delta_color)
+    print()
+
+    # Pattern changes
+    if cmp.new_patterns:
+        _subheader(f"New Patterns ({len(cmp.new_patterns)})")
+        for p in cmp.new_patterns[:10]:
+            display = p[:65] + "\u2026" if len(p) > 65 else p
+            print(f"    {c('+', GREEN + BOLD)} {c(display, DIM)}")
+        if len(cmp.new_patterns) > 10:
+            print(f"    {c(f'... and {len(cmp.new_patterns) - 10} more', DIM)}")
+
+    if cmp.resolved_patterns:
+        _subheader(f"Resolved Patterns ({len(cmp.resolved_patterns)})")
+        for p in cmp.resolved_patterns[:10]:
+            display = p[:65] + "\u2026" if len(p) > 65 else p
+            print(f"    {c('\u2212', RED + BOLD)} {c(display, DIM)}")
+        if len(cmp.resolved_patterns) > 10:
+            print(f"    {c(f'... and {len(cmp.resolved_patterns) - 10} more', DIM)}")
+
+    # Top pattern changes
+    if cmp.pattern_changes:
+        _subheader("Top Pattern Frequency Changes")
+        for change in cmp.pattern_changes[:10]:
+            delta = change["delta"]
+            if delta > 0:
+                arrow = c("\u2191", RED)
+            else:
+                arrow = c("\u2193", GREEN)
+            direction = c(f"{delta:+d}", RED if delta > 0 else GREEN)
+            display = change["pattern"][:50] + "\u2026" if len(change["pattern"]) > 50 else change["pattern"]
+            before_str = f"{change['before']:,}"
+            after_str = f"{change['after']:,}"
+            print(f"    {arrow} {c(before_str, DIM)} \u2192 "
+                  f"{c(after_str, WHITE)}  "
+                  f"({direction})  {c(display, DIM)}")
+
+    print()
+    verdict = _compare_verdict(cmp)
+    print(f"  {c('\u25b8', MAGENTA)} {c('Verdict:', BOLD)} {verdict}")
+    print()
+
+
+def _compare_verdict(cmp) -> str:
+    """Generate a human-readable verdict for a comparison."""
+    parts = []
+    if cmp.health_delta > 10:
+        parts.append(f"{c('Health improved significantly', GREEN + BOLD)}")
+    elif cmp.health_delta > 0:
+        parts.append(f"{c('Health slightly improved', GREEN)}")
+    elif cmp.health_delta < -10:
+        parts.append(f"{c('Health degraded significantly', RED + BOLD)}")
+    elif cmp.health_delta < 0:
+        parts.append(f"{c('Health slightly degraded', RED)}")
+    else:
+        parts.append(f"{c('Health unchanged', DIM)}")
+
+    if cmp.error_delta > 0:
+        parts.append(f"{c(f'{cmp.error_delta:+d} new errors', RED)}")
+    elif cmp.error_delta < 0:
+        parts.append(f"{c(f'{abs(cmp.error_delta)} fewer errors', GREEN)}")
+
+    if len(cmp.new_patterns) > 5:
+        parts.append(f"{c(f'{len(cmp.new_patterns)} new patterns appeared', YELLOW)}")
+
+    return " \u2022 ".join(parts) if parts else c("No significant changes detected", DIM)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _subheader(text: str):
-    print(f"\n  {c('▸', MAGENTA)} {c(text, BOLD)}")
+    print(f"\n  {c('\u25b8', MAGENTA)} {c(text, BOLD)}")
 
 
 def _kv(label: str, value, color=WHITE):
     label_colon = label + ":"
     padded = label_colon.ljust(22)
     print(f"    {c(padded, DIM)} {c(value, color)}")
+
+
+def _compare_kv(label: str, before_val: str, after_val: str, delta, fmt: str = "{:+,}"):
+    """Print a before/after comparison line with delta."""
+    label_colon = label + ":"
+    padded = label_colon.ljust(18)
+    delta_str = fmt.format(delta)
+    delta_color = GREEN if delta > 0 else RED if delta < 0 else DIM
+    print(f"    {c(padded, DIM)} "
+          f"{c(before_val, WHITE)}  {c('\u2192', CYAN)}  "
+          f"{c(after_val, WHITE)}  "
+          f"({c(delta_str, delta_color)})")
