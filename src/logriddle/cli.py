@@ -64,6 +64,10 @@ Examples:
                    help="Detect and display volume spikes and error surges")
     p.add_argument("--compare", action="store_true",
                    help="Compare two log files (pass two FILE arguments)")
+    p.add_argument("--fail-under", type=int, metavar="N",
+                   help="Exit with code 1 if health score is below N (0-100). Useful for CI/CD.")
+    p.add_argument("--export-html", type=str, metavar="FILE",
+                   help="Export analysis as a standalone HTML report to FILE")
     p.add_argument("-v", "--version", action="version", version=f"logriddle {__version__}")
     return p
 
@@ -165,6 +169,22 @@ def main():
     print()
     print(f"  {GREEN}\u2713{RESET} Analysis complete.")
     print()
+
+    # HTML export
+    if args.export_html:
+        from .renderers import export_html
+        export_html(analysis, args.export_html, args)
+        print(f"  {GREEN}HTML report exported to: {args.export_html}{RESET}")
+        print()
+
+    # CI/CD fail-under check
+    if args.fail_under is not None:
+        if analysis.health_score < args.fail_under:
+            print(f"  {RED}Health score {analysis.health_score} is below threshold {args.fail_under}. Exiting with code 1.{RESET}")
+            sys.exit(1)
+        else:
+            print(f"  {GREEN}Health score {analysis.health_score} meets threshold {args.fail_under}.{RESET}")
+            print()
 
 
 # ── JSON helpers ─────────────────────────────────────────────────────────────

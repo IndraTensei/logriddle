@@ -66,7 +66,7 @@ logriddle --top 20 app.log
 logriddle [OPTIONS] FILE
 
 Options:
-  FILE                  Path to the log file to analyze
+  FILE                  Path to the log file(s) to analyze
   -t, --tail N          Analyze only the last N lines
   -l, --level LEVEL     Filter to a specific log level
                         (DEBUG, INFO, WARNING, ERROR, FATAL, CRITICAL, TRACE)
@@ -79,6 +79,12 @@ Options:
                         patterns  — Top patterns only
                         timeline  — Hourly timeline only
                         json      — Machine-readable JSON
+  --health              Show the log health score (0-100) only
+  --spikes              Detect and display volume spikes and error surges
+  --compare             Compare two log files (pass two FILE arguments)
+  --fail-under N        Exit with code 1 if health score is below N (0-100)
+                        Useful for CI/CD pipelines
+  --export-html FILE    Export analysis as a standalone HTML report to FILE
   --no-color            Disable colored output
   -v, --version         Show version
 ```

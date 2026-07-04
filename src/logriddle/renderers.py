@@ -402,3 +402,131 @@ def _compare_kv(label: str, before_val: str, after_val: str, delta, fmt: str = "
           f"{c(before_val, WHITE)}  {c('\u2192', CYAN)}  "
           f"{c(after_val, WHITE)}  "
           f"({c(delta_str, delta_color)})")
+
+
+def export_html(a, filepath: str, args):
+    """Export analysis as a standalone HTML report."""
+    import html
+
+    # Build HTML content
+    html_content = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Logriddle Analysis Report</title>
+    <style>
+        body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 20px; background: #1a1a1a; color: #e0e0e0; }}
+        .container {{ max-width: 1200px; margin: 0 auto; }}
+        h1 {{ color: #00d4ff; border-bottom: 2px solid #00d4ff; padding-bottom: 10px; }}
+        h2 {{ color: #00ff88; margin-top: 30px; }}
+        .summary {{ background: #2a2a2a; padding: 15px; border-radius: 8px; margin: 20px 0; }}
+        .summary-item {{ margin: 8px 0; }}
+        .label {{ color: #888; display: inline-block; width: 200px; }}
+        .value {{ color: #fff; font-weight: bold; }}
+        .error {{ color: #ff4444; }}
+        .warning {{ color: #ffaa00; }}
+        .good {{ color: #44ff44; }}
+        .bar {{ background: #333; height: 20px; border-radius: 10px; overflow: hidden; margin: 5px 0; }}
+        .bar-fill {{ height: 100%; border-radius: 10px; transition: width 0.3s; }}
+        .bar-fill-high {{ background: #ff4444; }}
+        .bar-fill-mid {{ background: #ffaa00; }}
+        .bar-fill-low {{ background: #44ff44; }}
+        .pattern-list, .error-list, .anomaly-list {{ background: #2a2a2a; padding: 15px; border-radius: 8px; margin: 10px 0; }}
+        .pattern-item, .error-item, .anomaly-item {{ padding: 8px; border-bottom: 1px solid #333; }}
+        .pattern-item:last-child, .error-item:last-child, .anomaly-item:last-child {{ border-bottom: none; }}
+        .health-score {{ font-size: 48px; font-weight: bold; text-align: center; margin: 20px 0; }}
+        .health-label {{ text-align: center; font-size: 24px; margin-bottom: 20px; }}
+        pre {{ background: #1a1a1a; padding: 10px; border-radius: 5px; overflow-x: auto; }}
+        .timeline {{ background: #2a2a2a; padding: 15px; border-radius: 8px; margin: 10px 0; }}
+        .timeline-bar {{ display: flex; align-items: center; margin: 5px 0; }}
+        .timeline-label {{ width: 120px; color: #888; }}
+        .timeline-chart {{ flex: 1; margin: 0 10px; }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Logriddle Analysis Report</h1>
+"""
+
+    # Summary section
+    health_class = "good" if a.health_score >= 80 else "warning" if a.health_score >= 60 else "error"
+    html_content += f"""
+        <div class="summary">
+            <div class="health-score {health_class}">{a.health_score}/100</div>
+            <div class="health-label {health_class}">{a.health_label}</div>
+            <div class="summary-item"><span class="label">Total lines:</span><span class="value">{a.total_lines:,}</span></div>
+            <div class="summary-item"><span class="label">Timestamps parsed:</span><span class="value">{a.parsed_with_ts:,} / {a.total_lines:,}</span></div>
+"""
+    if a._time_min and a._time_max:
+        html_content += f"""            <div class="summary-item"><span class="label">Time range:</span><span class="value">{html.escape(str(a._time_min))} -> {html.escape(str(a._time_max))}</span></div>
+"""
+    html_content += f"""            <div class="summary-item"><span class="label">Errors found:</span><span class="value {'error' if a.error_count > 0 else 'good'}">{a.error_count}</span></div>
+            <div class="summary-item"><span class="label">Anomalies found:</span><span class="value {'error' if a.anomaly_count > 0 else 'good'}">{a.anomaly_count}</span></div>
+            <div class="summary-item"><span class="label">Unique patterns:</span><span class="value">{a.unique_patterns:,}</span></div>
+        </div>
+"""
+
+    # Level breakdown
+    if a.level_counts:
+        html_content += """        <h2>Level Breakdown</h2>
+        <div class="pattern-list">
+"""
+        max_count = max(a.level_counts.values())
+        level_colors = {
+            "DEBUG": "#4488ff", "TRACE": "#888888", "INFO": "#44ff44", "NOTICE": "#44ffaa",
+            "WARNING": "#ffaa00", "ERROR": "#ff4444", "CRITICAL": "#ff4444", "FATAL": "#ff4444"
+        }
+        for level, count in a.level_counts.most_common():
+            pct = count / a.total_lines * 100
+            bar_width = int(count / max_count * 100)
+            color = level_colors.get(level, "#ffffff")
+            html_content += f"""            <div class="pattern-item">
+                <span style="color: {color}; font-weight: bold;">{html.escape(level)}</span>
+                <div class="bar"><div class="bar-fill" style="width: {bar_width}%; background: {color};"></div></div>
+                <span style="color: #fff;">{count:,} ({pct:.1f}%)</span>
+            </div>
+"""
+        html_content += "        </div>\n"
+
+    # Top patterns
+    html_content += f"""        <h2>Top {args.top} Patterns</h2>
+        <div class="pattern-list">
+"""
+    for pattern, count in a.pattern_counts.most_common(args.top):
+        pct = count / a.total_lines * 100
+        display = html.escape(pattern[:80] + "..." if len(pattern) > 80 else pattern)
+        html_content += f"""            <div class="pattern-item">
+                <span style="color: #fff; font-weight: bold;">{count:,}</span> ({pct:.1f}%) - {display}
+            </div>
+"""
+    html_content += "        </div>\n"
+
+    # Anomalies
+    if a.anomaly_lines:
+        html_content += f"""        <h2>Anomalies Detected ({len(a.anomaly_lines)} total, showing first {args.anomaly_limit})</h2>
+        <div class="anomaly-list">
+"""
+        for line_no, line in a.anomaly_lines[:args.anomaly_limit]:
+            html_content += f"""            <div class="anomaly-item"><span style="color: #ff4444;">L{line_no}</span> {html.escape(line)}</div>
+"""
+        html_content += "        </div>\n"
+
+    # Errors
+    if a.error_lines:
+        html_content += f"""        <h2>Error Entries ({len(a.error_lines)} total, showing first {args.error_limit})</h2>
+        <div class="error-list">
+"""
+        for line_no, line in a.error_lines[:args.error_limit]:
+            html_content += f"""            <div class="error-item"><span style="color: #ff4444;">L{line_no}</span> {html.escape(line)}</div>
+"""
+        html_content += "        </div>\n"
+
+    # Close HTML
+    html_content += """    </div>
+</body>
+</html>"""
+
+    # Write to file
+    with open(filepath, 'w', encoding='utf-8') as f:
+        f.write(html_content)
